@@ -14,11 +14,17 @@ class EmbeddingProcessor:
 
     async def embedding_job(self):
         batch_size = 10
+        # Walk forward by id. An article that can't be embedded stays NULL, so
+        # re-reading from the start would fetch it again forever.
+        last_id = 0
 
         while True:
             # 1. Find articles without embeddings
             result = await self.db.execute(
-                select(Article).where(Article.embedding.is_(None)).limit(batch_size)
+                select(Article)
+                .where(Article.embedding.is_(None), Article.id > last_id)
+                .order_by(Article.id)
+                .limit(batch_size)
             )
 
             articles = result.scalars().all()
@@ -27,6 +33,8 @@ class EmbeddingProcessor:
             if not articles:
                 print("All articles have been processed with embeddings.")
                 break
+
+            last_id = articles[-1].id
 
             print(f"Processing batch of {len(articles)} articles...")
 

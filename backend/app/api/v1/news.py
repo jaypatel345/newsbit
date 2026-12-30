@@ -1,7 +1,7 @@
 import logging
 from typing import Annotated, Any
 
-from app.core.config import settings
+from app.core.security import require_scheduler_secret
 from app.db.database import get_db
 from app.scheduler import run_news_fetch_job
 from app.services.content.news.news_service import NewsService
@@ -10,13 +10,25 @@ from app.services.content.news.summary_audio_service import (
     SummaryAudioService,
     warm_today_audio,
 )
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/news", tags=["news"])
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 logger = logging.getLogger(__name__)
+
+
+# HEAD as well as GET: uptime monitors often send HEAD by default.
+@router.api_route("/freshness", methods=["GET", "HEAD"], response_model=None)
+async def get_freshness(db: DbSession, response: Response) -> dict[str, Any]:
+    """200 while stories are arriving, 503 once none has been saved for 12
+    hours. An outside uptime monitor watches this and sends the alert."""
+    freshness = await NewsService(db).get_freshness()
+    if freshness["status"] != "ok":
+        response.status_code = 503
+    response.headers["Cache-Control"] = "no-store"
+    return freshness
 
 
 @router.get("/top-stories", response_model=None)
@@ -85,19 +97,14 @@ async def get_category_news(category: str, db: DbSession) -> list[dict[str, Any]
     return await service.get_news_by_category(category)
 
 
-@router.post("/rank")
+@router.post("/rank", dependencies=[Depends(require_scheduler_secret)])
 async def rank_articles(db: DbSession):
     service = RankingService(db)
     return await service.rank_articles()
 
 
-@router.post("/run-job")
-async def run_job(authorization: str = Header(None)):
-
-    expected = f"Bearer {settings.SCHEDULER_SECRET}"
-
-    if authorization != expected:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+@router.post("/run-job", dependencies=[Depends(require_scheduler_secret)])
+async def run_job():
     try:
         logger.info("Manual scheduler started")
         await run_news_fetch_job()

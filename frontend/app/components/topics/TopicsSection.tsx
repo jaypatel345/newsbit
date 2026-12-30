@@ -24,7 +24,7 @@ export default function TopicsSection() {
           Topics You May Like
         </h2>
         <p className="text-[14px] sm:text-[15px] md:text-[16px] text-gray-600">
-          Explore today's news by category.
+          Explore the news by category.
         </p>
       </Reveal>
 

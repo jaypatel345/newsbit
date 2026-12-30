@@ -10,10 +10,19 @@ from app.prompts.news import TODAY_BRIEF_PROMPT
 from app.utils.category_validator import ALLOWED_CATEGORIES
 from app.utils.dedup import normalize_title
 from fastapi import HTTPException
+from groq import RateLimitError
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+BRIEF_MODEL = "openai/gpt-oss-120b"
+# Groq budgets tokens per model, so this one usually still has room when the
+# main model is rate limited.
+BRIEF_FALLBACK_MODEL = "openai/gpt-oss-20b"
+
+# The site counts as stale when no new story has been saved for this long.
+STALE_AFTER = timedelta(hours=12)
 
 
 def clean_title(title: str) -> str:
@@ -54,8 +63,22 @@ class NewsService:
         return f"{parsed.scheme}://{parsed.netloc}"
 
     async def get_top_stories(self):
-        today = datetime.now(UTC) - timedelta(days=7)
+        now = datetime.now(UTC)
         try:
+            # Anchor the window to the newest story rather than to now, so an
+            # ingestion outage shows the latest day we have (each story keeps
+            # its real date) instead of an empty page.
+            newest = await self.db.scalar(
+                select(func.max(Article.published_at)).where(
+                    Article.summary.is_not(None),
+                    Article.published_at <= now,
+                    Article.image_url.is_not(None),
+                    Article.image_url != "",
+                )
+            )
+            if newest is None:
+                return []
+
             result = await self.db.execute(
                 select(
                     Article.id,
@@ -72,7 +95,8 @@ class NewsService:
                 )
                 .where(
                     Article.summary.is_not(None),
-                    Article.published_at >= today,
+                    Article.published_at >= newest - timedelta(hours=24),
+                    Article.published_at <= now,
                     Article.image_url.is_not(None),
                     Article.image_url != "",
                 )
@@ -111,6 +135,20 @@ class NewsService:
             raise HTTPException(
                 status_code=500, detail="Failed to retrieve news"
             ) from e
+
+    async def get_freshness(self) -> dict:
+        """How long ago the newest story was saved. Uses ``created_at`` (when
+        we stored it), not ``published_at``, which lags by the feed's delay."""
+        latest = await self.db.scalar(select(func.max(Article.created_at)))
+        age = datetime.now(UTC) - latest if latest else None
+        return {
+            "status": "ok" if age is not None and age <= STALE_AFTER else "stale",
+            "latest_story_saved_at": latest,
+            "hours_since_last_story": (
+                round(age.total_seconds() / 3600, 1) if age is not None else None
+            ),
+            "alert_after_hours": STALE_AFTER.total_seconds() / 3600,
+        }
 
     async def get_today_summary(self):
         # Try to get recent summary from last 24 hours
@@ -229,6 +267,38 @@ class NewsService:
         ]
         return _dedupe_by_title(candidates, 10)
 
+    async def _write_brief(self, articles: list[dict]) -> dict:
+        """Ask the LLM for the brief, trying a second time if it fails."""
+        try:
+            return await self._request_brief(BRIEF_MODEL, articles)
+        except Exception as e:
+            logger.warning("Brief attempt failed, trying once more: %s", e)
+            rate_limited = isinstance(e, RateLimitError)
+
+        return await self._request_brief(
+            BRIEF_FALLBACK_MODEL if rate_limited else BRIEF_MODEL, articles
+        )
+
+    async def _request_brief(self, model: str, articles: list[dict]) -> dict:
+        response = await groq_client02.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": TODAY_BRIEF_PROMPT},
+                {"role": "user", "content": json.dumps(articles, default=str)},
+            ],
+            # Hidden reasoning is billed to max_tokens. At the default effort
+            # it used most of it up and cut the JSON off halfway.
+            reasoning_effort="low",
+            response_format={"type": "json_object"},
+            max_tokens=4000,
+        )
+        brief = json.loads(response.choices[0].message.content)
+
+        required = {"headline", "theme", "summary", "key_takeaways", "categories"}
+        if required - brief.keys() or not brief["summary"]:
+            raise ValueError("Brief is incomplete")
+        return brief
+
     async def generate_and_save_today_summary(self):
         # 1. Fetch latest articles from DB
         today = datetime.now(UTC) - timedelta(hours=24)
@@ -265,32 +335,12 @@ class NewsService:
             for title, summary, why_it_matters, category, published_at, source_name, url in result.all()
         ]
 
+        # With nothing to summarize the model would have to make news up.
+        if not input:
+            raise ValueError("No recent top headlines to build a brief from")
+
         # 2. Generate summary using LLM
-
-        response = await groq_client02.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[
-                {
-                    "role": "system",
-                    "content": TODAY_BRIEF_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": json.dumps(input, default=str),
-                },
-            ],
-            max_tokens=4000,
-        )
-
-        try:
-            result = json.loads(response.choices[0].message.content)
-
-        except json.JSONDecodeError as e:
-            print("Invalid JSON from LLM:")
-            print(response.choices[0].message.content)
-            print(f"Response length: {len(response.choices[0].message.content)}")
-            print(f"Finish reason: {response.choices[0].finish_reason}")
-            raise e from e
+        result = await self._write_brief(input)
 
         # 3. Insert/update Summary table
         # Only update if there's a recent summary (last 24 hours), otherwise create new

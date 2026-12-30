@@ -3,7 +3,12 @@ import { Reveal, RevealGroup, RevealItem } from "@/app/components/motion/Reveal"
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { useTopStories } from "@/app/hooks/useTopStories";
-import { formatArticleTime } from "@/app/utils/formatTime";
+import {
+  formatArticleTime,
+  formatNewsDate,
+  isTodayInIndia,
+  newestPublishedAt,
+} from "@/app/utils/formatTime";
 import ArticleImage from "@/app/components/common/ArticleImage";
 
 function getSourceLogoUrl(sourceWebsite: string) {
@@ -12,6 +17,7 @@ function getSourceLogoUrl(sourceWebsite: string) {
 
 export default function TodaysTopStories() {
   const { data: topStories, isLoading, error } = useTopStories(0); // No delay for optimal performance
+  const newest = newestPublishedAt(topStories);
 
   return (
     <section id="top-stories" className="scroll-mt-16 py-24 sm:py-32 md:py-40">
@@ -21,7 +27,11 @@ export default function TodaysTopStories() {
           Top Stories
         </h2>
         <p className="text-[14px] sm:text-[15px] md:text-[16px] text-gray-600">
-          AI-selected stories worth your attention today.
+          {newest && isTodayInIndia(newest)
+            ? "AI-selected stories worth your attention today."
+            : newest
+              ? `Our latest AI-selected stories, from ${formatNewsDate(newest)}.`
+              : "AI-selected stories worth your attention."}
         </p>
       </Reveal>
 
@@ -54,7 +64,7 @@ export default function TodaysTopStories() {
             </div>
           ))}
         </div>
-      ) : error || !topStories ? (
+      ) : error || !topStories?.length ? (
         <div className="text-center">
           <div className="text-gray-500">Unable to load top stories at this time.</div>
         </div>
