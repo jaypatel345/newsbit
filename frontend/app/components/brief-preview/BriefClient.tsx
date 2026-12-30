@@ -9,6 +9,7 @@ import StoryGridCard from "@/app/components/brief-preview/StoryGridCard";
 import AskAICTA from "@/app/components/brief-preview/AskAICTA";
 import { useTopStories } from "@/app/hooks/useTopStories";
 import { Article } from "@/types/article";
+import { formatNewsDate, isTodayInIndia, newestPublishedAt } from "@/app/utils/formatTime";
 
 // Escapes "</" so story text from third-party sources can't break out of
 // the JSON-LD <script> tag it's embedded in.
@@ -28,14 +29,18 @@ export default function BriefClient({ initialStories }: BriefClientProps = {}) {
   const { data, isLoading, error } = useTopStories(0, initialStories); // No delay for brief page
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
 
+  const newest = newestPublishedAt(data);
+  const isToday = !!newest && isTodayInIndia(newest);
+
   const itemListSchema =
     data && data.length > 0
       ? {
           "@context": "https://schema.org",
           "@type": "ItemList",
-          name: "Today's Top Stories - Newsbit AI",
-          description:
-            "AI-summarized top news stories for today, curated by Newsbit.",
+          name: isToday
+            ? "Today's Top Stories - Newsbit AI"
+            : "Top Stories - Newsbit AI",
+          description: "AI-summarized top news stories, curated by Newsbit.",
           itemListElement: data.map((story, index) => ({
             "@type": "ListItem",
             position: index + 1,
@@ -114,7 +119,11 @@ export default function BriefClient({ initialStories }: BriefClientProps = {}) {
               Top Stories
             </h1>
             <p className="text-[14px] sm:text-[15px] md:text-[16px] text-gray-500">
-              Today&apos;s most important stories, summarized by AI.
+              {isToday
+                ? `Today's most important stories, summarized by AI. ${formatNewsDate(newest)}.`
+                : newest
+                  ? `Our latest stories, from ${formatNewsDate(newest)}, summarized by AI.`
+                  : "The most important stories, summarized by AI."}
             </p>
           </Reveal>
 
@@ -136,13 +145,15 @@ export default function BriefClient({ initialStories }: BriefClientProps = {}) {
                 </div>
               ))}
             </div>
-          ) : error ? (
+          ) : error || !data?.length ? (
             <div className="text-center py-12">
-              <p className="text-gray-500">Unable to load stories at this time.</p>
+              <p className="text-gray-500">
+                We couldn&apos;t load any stories. Please try again in a few minutes.
+              </p>
             </div>
           ) : (
             <div className="mb-12 grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-6">
-              {data?.map((story, index) => (
+              {data.map((story, index) => (
                 <Reveal
                   key={story.id}
                   delay={(index % 2) * 0.08}

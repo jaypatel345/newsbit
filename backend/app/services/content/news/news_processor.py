@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.models.article import Article
 from app.services.core.entities.entity_service import EntityService
-from app.services.infrastructure.ai.llm_service import LLMService
+from app.services.infrastructure.ai.llm_service import LLMService, is_daily_limit
 from app.utils.category_validator import normalize_and_validate_category
 from app.utils.dedup import canonicalize_url, normalize_title
 from sqlalchemy import or_, select
@@ -26,9 +26,13 @@ class NewsProcessor:
         self.llm_service = LLMService()
         self.entity_service = EntityService()
 
-    async def process_articles(self, articles: list[dict]):
+    async def process_articles(
+        self, articles: list[dict], max_new: int | None = None
+    ):
         """
         Unified pipeline for processing fetched articles.
+        ``max_new`` caps how many new articles are sent to the LLM, which is
+        what keeps a run inside the daily token budget.
         Responsibilities:
         1. Validate article data
         2. Detect duplicates
@@ -103,6 +107,13 @@ class NewsProcessor:
 
                 continue
 
+            published_at_str = article.get("publishedAt")
+            if not published_at_str:
+                continue
+
+            if max_new is not None and len(new_articles) >= max_new:
+                continue
+
             new_articles.append(article)
 
             # 2. Call LLMService
@@ -114,18 +125,17 @@ class NewsProcessor:
                         content=article.get("content", ""),
                     ),
                 )
-            except Exception:
+            except Exception as e:
+                if is_daily_limit(e):
+                    logger.error("Daily LLM token limit reached, stopping early")
+                    break
+                logger.warning("Skipping article, LLM failed: %s", url)
                 continue
-            print(summary_result)
             article["summary"] = summary_result.get("summary", "")
             article["why_it_matters"] = summary_result.get("why_it_matters", "")
             # Validate and normalize the category
             raw_category = summary_result.get("category")
             article["category"] = normalize_and_validate_category(raw_category)
-            published_at_str = article.get("publishedAt")
-
-            if not published_at_str:
-                continue
 
             published_at = datetime.fromisoformat(
                 published_at_str.replace("Z", "+00:00")

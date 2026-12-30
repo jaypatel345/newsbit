@@ -1,12 +1,17 @@
 from typing import Annotated
 
+from app.core.security import require_scheduler_secret
 from app.db.database import get_db
 from app.services.infrastructure.external.gnews_service import GNewsService
 from app.utils.category_validator import ALLOWED_CATEGORIES
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-router = APIRouter(prefix="/api/v1/admin/news", tags=["admin"])
+router = APIRouter(
+    prefix="/api/v1/admin/news",
+    tags=["admin"],
+    dependencies=[Depends(require_scheduler_secret)],
+)
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 

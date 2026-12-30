@@ -10,4 +10,5 @@ export interface TodaySummary {
   summary: (string | SummaryItem)[];
   key_takeaways: string[];
   categories: string[];
+  updated_at: string;
 }

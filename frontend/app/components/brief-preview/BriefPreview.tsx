@@ -8,9 +8,12 @@ import { SummaryItem } from "@/types/todaySummary";
 import ListenButton from "@/app/components/common/ListenButton";
 import { BulletMarker } from "@/app/components/common/SummaryBullets";
 import { getTodaysBriefAudioUrl } from "@/app/services/audio.service";
+import { formatNewsDate, isTodayInIndia } from "@/app/utils/formatTime";
 
 export default function BriefPreview() {
   const { data, isLoading, error } = useTodaySummary();
+  const updatedAt = data?.updated_at;
+  const isToday = !!updatedAt && isTodayInIndia(updatedAt);
   const [showSourcesPopup, setShowSourcesPopup] = useState(false);
   const popupRef = useRef<HTMLDivElement>(null);
 
@@ -74,17 +77,22 @@ export default function BriefPreview() {
       {/* Header */}
       <Reveal className="mb-8 sm:mb-10 text-center">
         <h2 className="text-[26px] sm:text-[28px] md:text-[30px] font-semibold text-gray-900 mb-3">
-          Today&apos;s Brief
+          {updatedAt && !isToday ? "Latest Brief" : "Today's Brief"}
         </h2>
         <p className="text-[14px] sm:text-[15px] md:text-[16px] text-gray-500">
-          Understand today&apos;s biggest stories.
+          {isToday
+            ? `Understand today's biggest stories. ${formatNewsDate(updatedAt)}.`
+            : updatedAt
+              ? `Our most recent brief, from ${formatNewsDate(updatedAt)}.`
+              : "Understand today's biggest stories."}
         </p>
       </Reveal>
 
       {/* Hero Card - glass card */}
       <Reveal delay={0.1} className="relative rounded-2xl sm:rounded-3xl border border-gray-200 p-4 sm:p-6" style={{ backgroundColor: "#F0F0EB" }}>
-          {/* Corner control: listen to today's whole brief read aloud */}
-          {!isLoading && !error && (
+          {/* Corner control: listen to the whole brief read aloud. The recording
+              says "today's brief", so it's only offered while that's true. */}
+          {isToday && (
             <div className="absolute top-3 right-3 sm:top-4 sm:right-4">
               <ListenButton
                 src={getTodaysBriefAudioUrl()}
@@ -106,11 +114,11 @@ export default function BriefPreview() {
                 </div>
               ))}
             </div>
-          ) : error ? (
+          ) : error || !data?.summary?.length ? (
             <div className="text-center py-8 text-gray-500">Unable to load brief at this time.</div>
           ) : (
             <ul className="text-gray-700 text-sm leading-relaxed mb-2 sm:mb-3 space-y-3 sm:space-y-3.5 [--bullet-gap:12px] sm:[--bullet-gap:14px]">
-              {data?.summary?.slice(0, 5).map((item: string | SummaryItem, index: number, items) => (
+              {data.summary.slice(0, 5).map((item: string | SummaryItem, index: number, items) => (
                 <li key={index} className={`relative pl-5 ml-1 ${index === 0 ? 'mt-8' : ''}`}>
                   <BulletMarker last={index === items.length - 1} />
                   <div>
